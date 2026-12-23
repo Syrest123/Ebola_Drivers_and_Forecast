@@ -6421,74 +6421,148 @@ kable(cprof %>% filter(tier != tier_gdp) %>% select(Country, gdp_pc, tier_gdp, i
 
 ## 10.6 Fifty years of outbreaks on a map
 
-**What this step does.** Places every recorded outbreak on a map at its country, coloured by
-species and shaped by how it began (new spillover, survivor flare-up, or imported by a
-traveller), sized by the number of cases, with arrows from the source epidemic to each imported
-outbreak, in four periods that match the eras. A timeline shows the same record year by year.
+**What this step does.** Draws every recorded outbreak on a map of Africa, one panel per
+intervention era, coloured by species and shaped by how the outbreak began, sized by cases.
+Each country with an outbreak in that era is outlined and named, each point carries its year,
+and arrows run from the epidemic that seeded each imported outbreak to the country it reached.
 
-**Why it matters.** It shows at a glance how Ebola has moved: Zaire virus along the Congo Basin
-and then to West Africa, Sudan virus between South Sudan and Uganda, Bundibugyo virus in the
-Uganda-DRC border region, and the importations along borders and air routes.
+**Why it matters.** It shows at a glance how Ebola has moved: Zaire virus along the Congo
+Basin and then to West Africa, Sudan virus between South Sudan and Uganda, Bundibugyo virus
+in the Uganda-DRC border region, and the importations along land borders and air routes.
 
-```{r outbreak-map, fig.height = 10, fig.width = 12}
-library(ggrepel)
-rec <- ob_all %>% mutate(Origin = ifelse(Imported, "Imported", ifelse(Resurgence, "Survivor flare-up", "Spillover")),
-                         Period = cut(Year, c(1975, 1999, 2013, 2019, 2026),
-                                      labels = c("1976-1999", "2000-2013", "2014-2019", "2020-2026")),
-                         lon = cty[iso, "lon"], lat = cty[iso, "lat"])
-rec$lon[rec$iso == "US"] <- -17; rec$lat[rec$iso == "US"] <- 45          # United States: placed at the map edge
-# spread several outbreaks in one country around its centroid
-rec <- rec %>% group_by(iso) %>% mutate(n_i = n(), k_i = row_number() - 1,
-                                        lon = lon + ifelse(n_i > 1, 1.6 * sqrt(k_i) * cos(2.4 * k_i), 0),
-                                        lat = lat + ifelse(n_i > 1, 1.6 * sqrt(k_i) * sin(2.4 * k_i), 0)) %>%
-  ungroup()
-arrows <- imp %>% mutate(o = sub("WA2014_", "", ifelse(grepl("^WA2014_", src_id), src_id,
-                                                       src$iso[match(src_id, src$src_id)]))) %>%
-  left_join(rec %>% filter(Imported) %>% select(iso, Year, lon_d = lon, lat_d = lat, Period), by = c("iso", "Year")) %>%
-  mutate(lon_o = cty[o, "lon"], lat_o = cty[o, "lat"])
+```{r figure-1-outbreak-map, fig.height = 7.2, fig.width = 16}
+library(ggplot2); library(dplyr); library(tidyr); library(sf); library(spData); library(ggrepel)
+sf::sf_use_s2(FALSE)
+COL <- c(ZEBOV = "#2563a8", SUDV = "#d9822b", BDBV = "#3a9d74", TAFV = "#8a6bbf")
+
+# Country centroids for every country in the record (United States placed at the map edge)
+map_cty <- read.csv(text = "iso,lon,lat
+SS,28.97,8.03
+CD,22.39,-4.10
+CI,-5.68,7.54
+GA,11.59,-0.95
+ZA,26.15,-28.41
+UG,32.55,1.38
+CG,15.94,-0.65
+GN,-9.66,9.95
+NG,7.83,8.93
+SN,-14.73,14.50
+US,-17.00,45.00
+ES,-3.52,39.92
+ML,-0.70,17.95
+GB,-1.75,54.22
+IT,12.63,42.56
+FR,2.10,46.90
+KE,37.51,0.31
+LR,-9.71,6.33
+SL,-11.84,8.56")
+rownames(map_cty) <- map_cty$iso
+
+iso_of <- function(country) case_when(
+  grepl("Democratic", country) ~ "CD", grepl("^Republic of the Congo", country) ~ "CG",
+  grepl("Sudan", country) ~ "SS",       grepl("West Africa", country) ~ "GN",
+  grepl("Cote", country) ~ "CI",        grepl("United States", country) ~ "US",
+  grepl("United Kingdom", country) ~ "GB",
+  TRUE ~ c(Gabon = "GA", Uganda = "UG", Guinea = "GN", Nigeria = "NG", Senegal = "SN",
+           Spain = "ES", Mali = "ML", Italy = "IT", France = "FR", Kenya = "KE",
+           Liberia = "LR", `Sierra Leone` = "SL", `South Africa` = "ZA")[country])
+
+rec <- ob_all %>% mutate(
+  iso    = iso_of(Country),
+  Origin = ifelse(Imported, "Imported", ifelse(Resurgence, "Survivor flare-up", "Spillover")),
+  Period = cut(Year, c(1975, 2013, 2019, 2026), labels = c(
+    "Era I: 1976-2013\nno vaccine or specific treatment",
+    "Era II: 2014-2019\nring vaccination, investigational drugs",
+    "Era III: 2020-2026\nlicensed vaccine and antibodies")),
+  cname  = case_when(                                # short names for the map labels
+    grepl("Democratic", Country) ~ "DR Congo",
+    grepl("^Republic of the Congo", Country) ~ "Congo",
+    grepl("West Africa", Country) ~ "West Africa",
+    grepl("United States", Country) ~ "USA",
+    grepl("United Kingdom", Country) ~ "UK",
+    grepl("Cote", Country) ~ "Cote d'Ivoire",
+    TRUE ~ Country),
+  lon = map_cty[iso, "lon"], lat = map_cty[iso, "lat"])
+stopifnot(!any(is.na(rec$lon)))
+
+# Several outbreaks in one country in one era are fanned out around its centroid
+rec <- rec %>% group_by(iso, Period) %>%
+  mutate(n_i = n(), k_i = row_number() - 1,
+         lon = lon + ifelse(n_i > 1, 1.6 * sqrt(k_i) * cos(2.4 * k_i), 0),
+         lat = lat + ifelse(n_i > 1, 1.6 * sqrt(k_i) * sin(2.4 * k_i), 0)) %>% ungroup()
+
+# Labels in ONE layer, so that ggrepel resolves them together: the year at every outbreak,
+# and the country's name once per country per panel
+lab <- bind_rows(
+  rec %>% transmute(lon, lat, Period, label = as.character(Year), face = "plain"),
+  rec %>% group_by(Period, cname) %>%
+    summarise(lon = mean(lon), lat = mean(lat), .groups = "drop") %>%
+    transmute(lon, lat, Period, label = cname, face = "bold"))
+
+# Arrows: the parent epidemic of each imported outbreak
+src <- rec %>% filter(!Imported) %>%
+  transmute(src_id = paste(iso, Outbreak.Years...Virus.Species, Cases), Year, iso, Cases)
+src <- bind_rows(src[!(src$iso == "GN" & src$Year == 2013), ],
+                 data.frame(src_id = paste0("WA2014_", c("GN", "LR", "SL")), Year = 2014,
+                            iso = c("GN", "LR", "SL"), Cases = c(3814, 10678, 14124)))
+arrows_df <- rec %>% filter(Imported) %>%
+  mutate(src_id = case_when(
+    iso == "ZA" ~ src$src_id[src$iso == "GA" & src$Year == 1996 & src$Cases == 60],
+    Year %in% 2014:2015 ~ paste0("WA2014_", ifelse(grepl("liberia", Exposure), "LR",
+                                 ifelse(grepl("guinea", Exposure), "GN", "SL"))),
+    Year == 2019 ~ src$src_id[src$iso == "CD" & src$Cases == 3470],
+    Year == 2026 ~ src$src_id[src$iso == "CD" & src$Year == 2026]),
+    o = sub("WA2014_", "", ifelse(grepl("^WA2014_", src_id), src_id,
+                                  src$iso[match(src_id, src$src_id)])),
+    lon_d = lon, lat_d = lat,
+    lon_o = map_cty[o, "lon"], lat_o = map_cty[o, "lat"]) %>%
+  filter(!is.na(lon_o), !is.na(lon_d))
+
+# Base map, and the countries that had an outbreak in each era (the pooled West Africa row
+# stands for Guinea, Liberia and Sierra Leone)
 base_map <- spData::world %>% filter(continent %in% c("Africa", "Europe", "Asia")) %>% select(geom)
-g_rec <- ggplot() +
+wmap <- spData::world %>% transmute(iso = iso_a2, geom)
+hit  <- rec %>% distinct(iso, Period) %>%
+  bind_rows(rec %>% filter(cname == "West Africa") %>% distinct(Period) %>%
+              tidyr::expand_grid(iso = c("GN", "LR", "SL"))) %>%
+  distinct(iso, Period) %>% inner_join(wmap, by = "iso") %>% st_as_sf()
+
+g_fig1 <- ggplot() +
   geom_sf(data = base_map, fill = "#f2efe9", colour = "white", linewidth = 0.2) +
-  geom_curve(data = arrows, aes(x = lon_o, y = lat_o, xend = lon_d, yend = lat_d),
+  geom_sf(data = hit, fill = "#e8e2d6", colour = "grey30", linewidth = 0.35) +
+  geom_curve(data = arrows_df, aes(x = lon_o, y = lat_o, xend = lon_d, yend = lat_d),
              curvature = 0.25, colour = "grey35", linewidth = 0.35,
              arrow = arrow(length = unit(0.12, "cm"), type = "closed")) +
   geom_point(data = rec, aes(lon, lat, fill = Species, shape = Origin, size = Cases),
              colour = "grey15", stroke = 0.3, alpha = 0.9) +
-  geom_text_repel(data = rec, aes(lon, lat, label = Year), size = 2.3, colour = "grey25",
-                  min.segment.length = 0.3, max.overlaps = 30, seed = 1) +
-  annotate("text", x = -17, y = 47.5, label = "USA", size = 2.6, colour = "grey30") +
-  facet_wrap(~ Period, ncol = 2) +
-  scale_fill_manual(values = COL) + scale_shape_manual(values = c(Spillover = 21, `Survivor flare-up` = 24, Imported = 22)) +
+  geom_text_repel(data = lab, aes(lon, lat, label = label, fontface = face), size = 2.4,
+                  colour = "black", min.segment.length = 0.3, max.overlaps = 40, seed = 1,
+                  segment.colour = "grey55", segment.size = 0.2) +
+  facet_wrap(~ Period, nrow = 1) +
+  scale_fill_manual(values = COL) +
+  scale_shape_manual(values = c(Spillover = 21, `Survivor flare-up` = 24, Imported = 22)) +
   scale_size_area(max_size = 11, breaks = c(1, 100, 1000, 10000), trans = "sqrt") +
-  coord_sf(xlim = c(-20, 50), ylim = c(-30, 56), expand = FALSE) +
+  coord_sf(xlim = c(-20, 50), ylim = c(-36, 56), expand = FALSE) +
   guides(fill = guide_legend(override.aes = list(shape = 21, size = 4)),
          shape = guide_legend(override.aes = list(fill = "grey60", size = 4))) +
   labs(x = NULL, y = NULL, shape = "How it began", size = "Cases") +
-  theme_void(base_size = 12) + theme(strip.text = element_text(face = "bold", size = 12),
-                                     legend.position = "right")
-print(g_rec)
-ggsave("figs_v9/Fig_outbreak_map.png", g_rec, width = 12, height = 11, dpi = 150, bg = "white")
-
-g_time <- ggplot(rec %>% mutate(Country = factor(cty[iso, "name"], levels = rev(unique(cty[iso, "name"][order(Year)])))),
-                 aes(Year, Country, fill = Species, shape = Origin, size = Cases)) +
-  geom_vline(xintercept = c(2013.5, 2019.5), linetype = 3, colour = "grey50") +
-  geom_point(colour = "grey15", stroke = 0.3, alpha = 0.9) +
-  scale_fill_manual(values = COL) + scale_shape_manual(values = c(Spillover = 21, `Survivor flare-up` = 24, Imported = 22)) +
-  scale_size_area(max_size = 9, breaks = c(1, 100, 1000, 10000), trans = "sqrt") +
-  guides(fill = guide_legend(override.aes = list(shape = 21, size = 4)),
-         shape = guide_legend(override.aes = list(fill = "grey60", size = 4))) +
-  labs(x = NULL, y = NULL, shape = "How it began", size = "Cases")
-print(g_time)
-ggsave("figs_v9/Fig_outbreak_timeline.png", g_time, width = 10, height = 6.5, dpi = 150)
+  theme_void(base_size = 12) +
+  theme(strip.text = element_text(face = "bold", size = 11, lineheight = 1.15,
+                                  margin = margin(b = 5), colour = "black"),
+        legend.position = "right", text = element_text(colour = "black"),
+        legend.text = element_text(colour = "black"),
+        legend.title = element_text(colour = "black"))
+print(g_fig1)
+ggsave("figs_v9/Figure_1.png", g_fig1, width = 16, height = 7.2, dpi = 170, bg = "white")
 ```
 
-**What the result shows.** Spillovers (circles) stay inside the forest belt of Central, East and
-West Africa, the triangles of survivor flare-ups appear only after the large epidemics of 2014 and
-2018-2020, and the squares of imported cases sit at the end of arrows along land borders (Uganda
-from the DRC) and air routes (Nigeria, Senegal, Mali, South Africa, Europe, the United States,
-Kenya). Before 2014 almost every outbreak was a spillover; since 2014 nearly half of the recorded
-outbreaks were flare-ups or importations, which is why the forecast includes both.
-
+**What the result shows.** Spillovers (circles) stay inside the forest belt of Central, East
+and West Africa; the triangles of survivor flare-ups appear only after the large epidemics of
+2014 and 2018-2020; and the squares of imported cases sit at the end of arrows along land
+borders (Uganda from the DRC) and air routes (Nigeria, Senegal, Mali, South Africa, Europe,
+the United States, Kenya). Before 2014 almost every outbreak was a spillover; since 2014
+nearly half of the recorded outbreaks were flare-ups or importations, which is why the
+forecast includes both.
 
 # 11. Which factors drove each outbreak? PRCC sensitivity analysis
 
